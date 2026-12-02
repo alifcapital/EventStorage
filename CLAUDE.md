@@ -6,7 +6,7 @@ This project consists of **two tightly coupled libraries**. Changes to `EventSto
 
 ```
 ┌─────────────────────────────────────────┐
-│         AlifCapital.EventBus.RabbitMQ   │  v10.0.14
+│         AlifCapital.EventBus.RabbitMQ   │  v11.0.0
 │   (RabbitMQ transport + wiring layer)   │
 │                                         │
 │  depends on ──────────────────────────► │
@@ -14,7 +14,7 @@ This project consists of **two tightly coupled libraries**. Changes to `EventSto
                      │
                      ▼
 ┌─────────────────────────────────────────┐
-│         AlifCapital.EventStorage        │  v10.0.12
+│         AlifCapital.EventStorage        │  v11.0.0 
 │   (Inbox/Outbox persistence + retry)    │
 └─────────────────────────────────────────┘
 ```
@@ -22,9 +22,9 @@ This project consists of **two tightly coupled libraries**. Changes to `EventSto
 | | EventStorage | EventBus.RabbitMQ |
 |---|---|---|
 | **Package ID** | `AlifCapital.EventStorage` | `AlifCapital.EventBus.RabbitMQ` |
-| **Version** | `10.0.12` | `10.0.14` |
+| **Version** | `11.0.0` | `11.0.0` |
 | **Repo** | `github.com/alifcapital/EventStorage` | `github.com/alifcapital/EventBus.RabbitMQ` |
-| **Framework** | `.NET 10.0` | `.NET 10.0` |
+| **Framework** | `.NET 11.0` | `.NET 11.0` |
 
 ---
 
@@ -44,7 +44,7 @@ When modifying `EventStorage`, always check for breaking impact on `EventBus.Rab
 ## Library 1: AlifCapital.EventStorage
 
 ### Purpose
-Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures reliable at-least-once delivery and idempotent processing of inter-service events, with automatic retries and persistence to PostgreSQL or SQL Server.
+Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures reliable at-least-once delivery and idempotent processing of inter-service events, with automatic retries and persistence to PostgreSQL.
 
 ### Core Concepts
 
@@ -72,7 +72,7 @@ Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures 
      StoreAsync / Collect         StoreAsync
              │                        │
 ┌────────────▼────────────────────────▼───────────────────┐
-│          PostgreSQL / SQL Server Database                │
+│          PostgreSQL Database                             │
 │       [ outbox table ]        [ inbox table ]           │
 └────────────┬────────────────────────┬───────────────────┘
              │                        │
@@ -400,8 +400,8 @@ tests/
 
 | Concern | Technology |
 |---|---|
-| Runtime | .NET 10.0 |
-| Database | PostgreSQL (primary), SQL Server (supported) |
+| Runtime | .NET 11.0 (EventStorage), .NET 11.0 (EventBus.RabbitMQ) |
+| Database | PostgreSQL |
 | ORM / Query | Dapper, Npgsql |
 | Locking | `FOR UPDATE SKIP LOCKED` + `Processing` status with `try_after_at` timeout |
 | Message Broker | RabbitMQ via `RabbitMQ.Client` 7.2.0 |
