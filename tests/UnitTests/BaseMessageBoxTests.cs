@@ -148,4 +148,44 @@ internal class BaseMessageBoxTests : BaseTestEntity
     }
 
     #endregion
+
+    #region GetJsonSerializer
+
+    [Test]
+    public void GetJsonSerializer_EventsWithSameNamingPolicy_ShouldShareOptions()
+    {
+        var firstMessage = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.SnakeCaseLower };
+        var secondMessage = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.SnakeCaseLower };
+
+        var firstOptions = firstMessage.GetJsonSerializer();
+        var secondOptions = secondMessage.GetJsonSerializer();
+
+        Assert.That(secondOptions, Is.SameAs(firstOptions));
+        Assert.That(firstOptions.PropertyNamingPolicy, Is.SameAs(System.Text.Json.JsonNamingPolicy.SnakeCaseLower));
+    }
+
+    [Test]
+    public void GetJsonSerializer_EventsWithDifferentNamingPolicies_ShouldUseDifferentOptions()
+    {
+        var camelCaseOptions = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.CamelCase }.GetJsonSerializer();
+        var kebabCaseOptions = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.KebabCaseLower }.GetJsonSerializer();
+
+        Assert.That(kebabCaseOptions, Is.Not.SameAs(camelCaseOptions));
+        Assert.That(camelCaseOptions.PropertyNamingPolicy, Is.SameAs(System.Text.Json.JsonNamingPolicy.CamelCase));
+        Assert.That(kebabCaseOptions.PropertyNamingPolicy, Is.SameAs(System.Text.Json.JsonNamingPolicy.KebabCaseLower));
+    }
+
+    [TestCase(null)]
+    [TestCase("UnknownPolicy")]
+    public void GetJsonSerializer_UnknownNamingPolicy_ShouldUsePascalCaseOptions(string namingPolicyType)
+    {
+        var pascalCaseOptions = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.PascalCase }.GetJsonSerializer();
+
+        var options = new InboxMessage { NamingPolicyType = namingPolicyType }.GetJsonSerializer();
+
+        Assert.That(options, Is.SameAs(pascalCaseOptions));
+        Assert.That(options.PropertyNamingPolicy, Is.Null);
+    }
+
+    #endregion
 }

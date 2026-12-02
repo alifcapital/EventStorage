@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EventStorage.Converters;
@@ -23,6 +24,22 @@ public struct NamingPolicyTypeNames
     public const string KebabCaseLower = nameof(NamingPolicyType.KebabCaseLower);
     public const string KebabCaseUpper = nameof(NamingPolicyType.KebabCaseUpper);
     
+    /// <summary>
+    /// Shared options per naming policy, so System.Text.Json's metadata cache is built once per policy
+    /// instead of once per event.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, JsonSerializerOptions> SharedJsonSerializers = new();
+
+    /// <summary>
+    /// Gets a shared JsonSerializerOptions for the naming policy. Unknown or missing naming policies
+    /// share the <see cref="PascalCase"/> options, since both resolve to no naming policy.
+    /// </summary>
+    public static JsonSerializerOptions GetSharedJsonSerializer(string namingPolicyType)
+    {
+        var key = GetEventNamingPolicy(namingPolicyType) is null ? PascalCase : namingPolicyType;
+        return SharedJsonSerializers.GetOrAdd(key, CreateJsonSerializer);
+    }
+
     /// <summary>
     /// Create a JsonSerializerOptions to use on naming police for serializing and deserializing properties of Event
     /// </summary>
