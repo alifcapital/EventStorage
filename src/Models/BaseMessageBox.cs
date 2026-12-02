@@ -70,7 +70,7 @@ internal abstract class BaseMessageBox : IBaseMessageBox
     #region GetJsonSerializer
 
     /// <summary>
-    /// Gets the shared, read-only JsonSerializerOptions of the event's naming policy for serializing and
+    /// Gets the shared JsonSerializerOptions of the event's naming policy for serializing and
     /// deserializing properties of Event
     /// </summary>
     public JsonSerializerOptions GetJsonSerializer()

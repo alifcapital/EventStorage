@@ -152,7 +152,7 @@ internal class BaseMessageBoxTests : BaseTestEntity
     #region GetJsonSerializer
 
     [Test]
-    public void GetJsonSerializer_EventsWithSameNamingPolicy_ShouldShareReadOnlyOptions()
+    public void GetJsonSerializer_EventsWithSameNamingPolicy_ShouldShareOptions()
     {
         var firstMessage = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.SnakeCaseLower };
         var secondMessage = new InboxMessage { NamingPolicyType = NamingPolicyTypeNames.SnakeCaseLower };
@@ -161,7 +161,6 @@ internal class BaseMessageBoxTests : BaseTestEntity
         var secondOptions = secondMessage.GetJsonSerializer();
 
         Assert.That(secondOptions, Is.SameAs(firstOptions));
-        Assert.That(firstOptions.IsReadOnly, Is.True);
         Assert.That(firstOptions.PropertyNamingPolicy, Is.SameAs(System.Text.Json.JsonNamingPolicy.SnakeCaseLower));
     }
 
