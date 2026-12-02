@@ -69,20 +69,12 @@ internal abstract class BaseMessageBox : IBaseMessageBox
 
     #region GetJsonSerializer
 
-    private JsonSerializerOptions _jsonSerializerOptions;
-
     /// <summary>
-    /// Gets JsonSerializerOptions to use on naming police for serializing and deserializing properties of Event 
+    /// Gets the shared, read-only JsonSerializerOptions of the event's naming policy for serializing and
+    /// deserializing properties of Event
     /// </summary>
     public JsonSerializerOptions GetJsonSerializer()
-    {
-        if (_jsonSerializerOptions is not null)
-            return _jsonSerializerOptions;
-
-        _jsonSerializerOptions = NamingPolicyTypeNames.CreateJsonSerializer(NamingPolicyType);
-
-        return _jsonSerializerOptions;
-    }
+        => NamingPolicyTypeNames.GetSharedJsonSerializer(NamingPolicyType);
 
     #endregion
 
