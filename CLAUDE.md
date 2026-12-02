@@ -44,7 +44,7 @@ When modifying `EventStorage`, always check for breaking impact on `EventBus.Rab
 ## Library 1: AlifCapital.EventStorage
 
 ### Purpose
-Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures reliable at-least-once delivery and idempotent processing of inter-service events, with automatic retries and persistence to PostgreSQL or SQL Server.
+Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures reliable at-least-once delivery and idempotent processing of inter-service events, with automatic retries and persistence to PostgreSQL.
 
 ### Core Concepts
 
@@ -72,7 +72,7 @@ Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures 
      StoreAsync / Collect         StoreAsync
              │                        │
 ┌────────────▼────────────────────────▼───────────────────┐
-│          PostgreSQL / SQL Server Database                │
+│          PostgreSQL Database                             │
 │       [ outbox table ]        [ inbox table ]           │
 └────────────┬────────────────────────┬───────────────────┘
              │                        │
@@ -401,7 +401,7 @@ tests/
 | Concern | Technology |
 |---|---|
 | Runtime | .NET 11.0 (EventStorage), .NET 11.0 (EventBus.RabbitMQ) |
-| Database | PostgreSQL (primary), SQL Server (supported) |
+| Database | PostgreSQL |
 | ORM / Query | Dapper, Npgsql |
 | Locking | `FOR UPDATE SKIP LOCKED` + `Processing` status with `try_after_at` timeout |
 | Message Broker | RabbitMQ via `RabbitMQ.Client` 7.2.0 |
