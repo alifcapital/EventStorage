@@ -179,8 +179,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
         var comment = manualRequest?.Comment;
         try
         {
-            var isSuccessfullyExecuted = await ExecuteEventHandlers(message, scope.ServiceProvider, parentActivity,
-                cancellationToken);
+            var isSuccessfullyExecuted = await ExecuteEventHandlers(message, scope.ServiceProvider, parentActivity);
             if (isSuccessfullyExecuted)
                 message.Processed(performedBy, comment);
             else
@@ -196,8 +195,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
         }
         catch (Exception e)
         {
-            message.Failed(_settings.TryCount, _settings.TryAfterSeconds, _settings.TryAfterMinutesIfTryCountExceeded,
-                e.ToFailureReason(_settings), performedBy, comment);
+            MarkEventAsFailed(message, e, performedBy, comment);
         }
 
         await repository.UpdateEventAsync(message, cancellationToken);
@@ -205,6 +203,42 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
         return message.Status == EventStatus.Processed
             ? EventActionResult.Success()
             : EventActionResult.Failed(message.FailureReason);
+    }
+
+    /// <summary>
+    /// Marks the event as failed and logs the failure. A not retryable failure, or the one which reaches the maximum try
+    /// count, marks the event as dead-lettered and is logged as an error. A retryable failure is logged as an error
+    /// only when the event switches to slow retries, otherwise as a warning, so a failing event does not flood the error logs.
+    /// </summary>
+    /// <param name="message">The failed inbox event.</param>
+    /// <param name="exception">The exception thrown while executing the handlers of the event.</param>
+    /// <param name="performedBy">The username of who executed the event manually. Null when the processor executed it.</param>
+    /// <param name="comment">The comment of the manual execution.</param>
+    private void MarkEventAsFailed(InboxMessage message, Exception exception, string performedBy, string comment)
+    {
+        var rootException = exception.UnwrapException();
+        var failureReason = exception.ToFailureReason(_settings);
+        var tryCount = message.TryCount + 1;
+
+        if (!_settings.CanBeRetried(rootException, tryCount))
+        {
+            message.DeadLettered(failureReason, performedBy, comment);
+            _logger.LogError(rootException,
+                "Error while executing handler of the {EventName} inbox event with ID: {EventId}. The event is dead-lettered after {TryCount} attempt(s) and will not be retried.",
+                message.EventName, message.Id, message.TryCount);
+            return;
+        }
+
+        message.Failed(_settings.TryCount, _settings.TryAfterSeconds, _settings.TryAfterMinutesIfTryCountExceeded,
+            failureReason, performedBy, comment);
+        if (_settings.SwitchesToSlowRetries(tryCount))
+            _logger.LogError(rootException,
+                "Error while executing handler of the {EventName} inbox event with ID: {EventId}. It failed {TryCount} time(s) and will be retried every {TryAfterMinutes} minute(s).",
+                message.EventName, message.Id, message.TryCount, _settings.TryAfterMinutesIfTryCountExceeded);
+        else
+            _logger.LogWarning(rootException,
+                "Error while executing handler of the {EventName} inbox event with ID: {EventId}. It failed {TryCount} time(s) and will be retried at {TryAfterAt}.",
+                message.EventName, message.Id, message.TryCount, message.TryAfterAt);
     }
 
     /// <summary>
@@ -238,53 +272,43 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
     /// <param name="inboxMessage">The inbox event to execute.</param>
     /// <param name="serviceProvider">The service provider of the event's scope to resolve the handlers.</param>
     /// <param name="parentActivity">The parent activity for tracing.</param>
-    /// <param name="cancellationToken">The token to skip logging the errors caused by stopping the application.</param>
     /// <returns>Returns true if the handlers are executed, or false if there is no handler for the event.</returns>
+    /// <remarks>The errors of the handlers are logged by the caller, since the log level depends on the try count.</remarks>
     private async Task<bool> ExecuteEventHandlers(IInboxMessage inboxMessage, IServiceProvider serviceProvider,
-        Activity parentActivity, CancellationToken cancellationToken)
+        Activity parentActivity)
     {
-        try
+        var receiverKey = GetHandlerKey(inboxMessage.EventName, inboxMessage.Provider);
+        if (!_receivers.TryGetValue(receiverKey, out var inboxEventsInformation))
         {
-            var receiverKey = GetHandlerKey(inboxMessage.EventName, inboxMessage.Provider);
-            if (!_receivers.TryGetValue(receiverKey, out var inboxEventsInformation))
+            _logger.LogError(
+                "No event handler configured for the {EventType} type name of inbox event with id {EventId} which is {ProviderType} provider(s).",
+                inboxMessage.EventName, inboxMessage.Id, inboxMessage.Provider);
+            return false;
+        }
+
+        _logger.LogDebug("{StorageType}: Executing subscribers of the event '{EventName}'(ID: {MessageId})",
+            EventStorageInvestigationTagNames.InboxEventTag, inboxMessage.EventName, inboxMessage.Id);
+        using var activity = CreateActivityForExecutingHandlersIfEnabled(inboxMessage, parentActivity);
+
+        var isOnExecutingEventInvoked = false;
+
+        foreach (var inboxEventInformation in inboxEventsInformation)
+        {
+            var inboxEvent = LoadInboxEvent(inboxMessage, inboxEventInformation);
+            if (!isOnExecutingEventInvoked)
             {
-                _logger.LogError(
-                    "No event handler configured for the {EventType} type name of inbox event with id {EventId} which is {ProviderType} provider(s).",
-                    inboxMessage.EventName, inboxMessage.Id, inboxMessage.Provider);
-                return false;
+                OnExecutingInboxEvent(inboxEvent, inboxEventInformation, serviceProvider);
+                isOnExecutingEventInvoked = true;
             }
 
-            _logger.LogDebug("{StorageType}: Executing subscribers of the event '{EventName}'(ID: {MessageId})",
-                EventStorageInvestigationTagNames.InboxEventTag, inboxMessage.EventName, inboxMessage.Id);
-            using var activity = CreateActivityForExecutingHandlersIfEnabled(inboxMessage, parentActivity);
-
-            var isOnExecutingEventInvoked = false;
-
-            foreach (var inboxEventInformation in inboxEventsInformation)
-            {
-                var inboxEvent = LoadInboxEvent(inboxMessage, inboxEventInformation);
-                if (!isOnExecutingEventInvoked)
-                {
-                    OnExecutingInboxEvent(inboxEvent, inboxEventInformation, serviceProvider);
-                    isOnExecutingEventInvoked = true;
-                }
-
-                var eventReceiver = serviceProvider.GetRequiredService(inboxEventInformation.EventHandlerType);
-                await ((Task)inboxEventInformation.HandleMethod.Invoke(eventReceiver,
-                    [inboxEvent]))!;
-            }
-
-            OnEndingInboxEvent(inboxMessage, serviceProvider);
-
-            return true;
+            var eventReceiver = serviceProvider.GetRequiredService(inboxEventInformation.EventHandlerType);
+            await ((Task)inboxEventInformation.HandleMethod.Invoke(eventReceiver,
+                [inboxEvent]))!;
         }
-        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
-        {
-            // The original exception is rethrown, so the failure reason of the event starts with the real error.
-            _logger.LogError(e, "Error while executing handler of inbox event with ID: {EventId}.",
-                inboxMessage.Id);
-            throw;
-        }
+
+        OnEndingInboxEvent(inboxMessage, serviceProvider);
+
+        return true;
     }
 
     /// <summary>
@@ -367,7 +391,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
         }
         catch (Exception e) when (e is JsonException or NotSupportedException)
         {
-            throw new EventStoreException(e,
+            throw new EventDeserializationException(e,
                 $"Could not deserialize the inbox event to the {eventHandlerInformation.EventType.FullName} type.");
         }
     }

@@ -41,6 +41,14 @@ internal abstract class BaseMessageBox : IBaseMessageBox
         MarkAsFailed(tryAfterAt, failureReason, performedBy, comment);
     }
 
+    public void DeadLettered(string failureReason, string performedBy = null, string comment = null)
+    {
+        IncreaseTryCount();
+
+        FailureReason = failureReason;
+        ChangeStatus(EventStatus.DeadLettered, performedBy, comment);
+    }
+
     public void EventProcessorNotFound(int tryAfterMinutes, string failureReason, string performedBy = null)
     {
         IncreaseTryCount();

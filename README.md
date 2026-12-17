@@ -388,6 +388,7 @@ The `InboxAndOutbox` is the main section for setting of the Outbox and Inbox fun
 `TryCount` - Defines the number of attempts before increasing the delay for the next retry. Default value is 10.<br/>
 `TryAfterSeconds` - Specifies the number of seconds to wait before retrying an event on each failure while its try count has not exceeded `TryCount`. Default value is 5.<br/>
 `TryAfterMinutesIfTryCountExceeded` - Specifies the number of minutes to wait before retrying an event on each failure once its try count has exceeded `TryCount`. Default value is 5. Replaces the removed `TryAfterMinutes` option.<br/>
+`MaxTryCount` - The maximum number of attempts to process a failed event. When it is reached, the event gets the `DeadLettered` status and is not retried automatically anymore. Default value is 0, which means no limit (the event is retried every `TryAfterMinutesIfTryCountExceeded` minutes forever).<br/>
 `TryAfterMinutesIfEventNotFound` - For increasing the TryAfterAt to amount of minutes if the event not found to publish or receive. Default value is 60.<br/>
 `SecondsToDelayProcessEvents` - The delay in seconds before processing events. Default value is 1.<br/>
 `SecondsToWaitForFetchedEventsToBeProcessed` - When the processor fetches a batch of events (with `FOR UPDATE SKIP LOCKED`), they are marked as `Processing` and other instances skip them for this number of seconds; the time is stored in `try_after_at`. It is counted from the fetch time of the whole batch, not from the start of each event, so it must be longer than processing all events of a batch (`MaxEventsToFetch` / `MaxConcurrency` rounds). If an instance stops before finishing its batch (crash, kill), the unfinished events are fetched again after this time. If it is too short, an event may be processed twice. Default value is 600.<br/>
@@ -398,6 +399,17 @@ The `InboxAndOutbox` is the main section for setting of the Outbox and Inbox fun
 `ConnectionString` - The connection string for the PostgreSQL database used to store or read received/sent events.<br/>
 
 All options of the Inbox and Outbox are optional, if we don't pass the value of them, it will use the default value of the option.
+
+`IsNonRetryableException` - A `Func<Exception, bool>` which decides whether an exception thrown while processing an event will fail on every retry (for example, a business rule violation), so retrying it makes no sense. Such an event gets the `DeadLettered` status right away. It can be set only from code, in the options of `AddEventStore` (or `eventStoreOptions` of `AddRabbitMqEventBus`). The exception is passed without the reflection/task wrappers. Errors of deserializing the event's payload (`EventDeserializationException`) are always not retryable.
+
+```csharp
+options =>
+{
+    options.Inbox.IsNonRetryableException = exception => exception is MyBusinessRuleException;
+}
+```
+
+**Retries and logging.** When processing fails, the event is retried every `TryAfterSeconds` seconds until it has failed more than `TryCount` times, and then every `TryAfterMinutesIfTryCountExceeded` minutes, until `MaxTryCount` (if it is set). To keep a failing event from flooding the error logs, a failure is logged as an **error** only once: when the event switches to the slow retries, or when it is dead-lettered. All other failures are logged as **warnings**.
 
 `SecondsToDelayBeforeCreatingEventStoreTables` - Seconds to delay before creating the event store tables. Default value is 0.<br/>
 `SecondsToWaitForMigrationLock` - Seconds to wait for the exclusive lock of the Inbox/Outbox table while migrating its old schema (see below). If the lock cannot be taken in time, the migration is rolled back and an exception is thrown, it will be retried on the next start. The `0` value means waiting without a limit. Default value is 30.<br/>
@@ -413,8 +425,9 @@ Each Inbox/Outbox event has a `status` column, stored as a string:
 | `Processed` | The event is processed. `updated_at` holds the processed time. |
 | `Rejected` | The event is ignored and never processed. |
 | `Processing` | The event is being processed by an instance or changed by a manual action right now. Its `try_after_at` is the time after which it is considered abandoned (the instance stopped before storing the result) and fetched again. See `SecondsToWaitForFetchedEventsToBeProcessed`. |
+| `DeadLettered` | Processing failed for good: the error is not retryable (see `IsNonRetryableException`) or the event reached `MaxTryCount`. It is not retried automatically, but it can be executed, rescheduled, rejected or marked as processed manually. |
 
-Besides `status`, the tables have the `failure_reason`, `updated_at`, `updated_by` (the user name of who changed the status manually) and `status_comment` columns. Only `Pending` and `Failed` events, and abandoned `Processing` events, are fetched for processing, and the clean-up job deletes only `Processed` events. Before rolling back to a library version without the `Processing` status, run `UPDATE <table> SET status = 'Pending' WHERE status = 'Processing'`.
+Besides `status`, the tables have the `failure_reason`, `updated_at`, `updated_by` (the user name of who changed the status manually) and `status_comment` columns. Only `Pending` and `Failed` events, and abandoned `Processing` events, are fetched for processing, and the clean-up job deletes only `Processed` events. Before rolling back to a library version without the `Processing` status, run `UPDATE <table> SET status = 'Pending' WHERE status = 'Processing'`. Before rolling back to a library version without the `DeadLettered` status, run `UPDATE <table> SET status = 'Failed' WHERE status = 'DeadLettered'`.
 
 When an event fails, its `failure_reason` holds the exception chain formatted as `Type: Message` (see the `MaxFailureReasonLength` and `StoreFailureStackTrace` options). The last failure reason is kept when the event is processed later.
 
@@ -485,10 +498,10 @@ var failedPaymentEvents = await inboxEventsService.GetEventsAsync(new EventsFilt
 
 | Method | What it does | Allowed when the status is | Status after success |
 |---|---|---|---|
-| `ExecuteAsync(id, request, ct)` | Processes the event now and waits for the result. | `Pending`, `Failed`. `Processed` only with `Force = true`. | `Processed`, or `Failed` if processing fails. |
-| `RescheduleAsync(id, tryAfterAt, request, ct)` | Makes the event pending again, to be processed by the background processor after `tryAfterAt`. | `Pending`, `Failed`, `Rejected` | `Pending` |
-| `RejectAsync(id, request, ct)` | Stops the event from ever being processed. | `Pending`, `Failed` | `Rejected` |
-| `MarkAsProcessedAsync(id, request, ct)` | Marks the event as processed **without** running it, for example when it was already handled by hand. | `Pending`, `Failed`, `Rejected` | `Processed` |
+| `ExecuteAsync(id, request, ct)` | Processes the event now and waits for the result. | `Pending`, `Failed`, `DeadLettered`. `Processed` only with `Force = true`. | `Processed`, or `Failed`/`DeadLettered` if processing fails. |
+| `RescheduleAsync(id, tryAfterAt, request, ct)` | Makes the event pending again, to be processed by the background processor after `tryAfterAt`. | `Pending`, `Failed`, `Rejected`, `DeadLettered` | `Pending` |
+| `RejectAsync(id, request, ct)` | Stops the event from ever being processed. | `Pending`, `Failed`, `DeadLettered` | `Rejected` |
+| `MarkAsProcessedAsync(id, request, ct)` | Marks the event as processed **without** running it, for example when it was already handled by hand. | `Pending`, `Failed`, `Rejected`, `DeadLettered` | `Processed` |
 
 Every action takes an `EventActionRequest`. Its values are stored with the event (the `updated_by` and `status_comment` columns) and written to the logs, so you can see later who changed the event and why:
 

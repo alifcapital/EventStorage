@@ -30,5 +30,13 @@ public enum EventStatus
     /// Its "try_after_at" is the time after which it is considered abandoned (for example, the instance stopped
     /// before storing its result) and fetched again.
     /// </summary>
-    Processing
+    Processing,
+
+    /// <summary>
+    /// Processing of the event failed for good and it will not be retried automatically: the error is not retryable
+    /// (see <see cref="Configurations.InboxOrOutboxStructure.IsNonRetryableException"/>) or the event reached
+    /// <see cref="Configurations.InboxOrOutboxStructure.MaxTryCount"/>. It can still be executed, rescheduled,
+    /// rejected or marked as processed manually.
+    /// </summary>
+    DeadLettered
 }

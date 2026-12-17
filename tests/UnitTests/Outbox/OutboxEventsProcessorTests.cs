@@ -345,7 +345,7 @@ public class OutboxEventsProcessorTests
 
         await _outboxEventsProcessor.ExecuteUnprocessedEventsAsync(CancellationToken.None);
 
-        AssertErrorIsLoggedWithoutException("Test failure");
+        AssertIsLoggedWithoutException(LogLevel.Error, "Test failure");
     }
 
     [Test]
@@ -412,7 +412,7 @@ public class OutboxEventsProcessorTests
     }
 
     [Test]
-    public async Task ProcessSingleEventAsync_PayloadCannotBeDeserialized_ShouldStoreFailureReason()
+    public async Task ProcessSingleEventAsync_PayloadCannotBeDeserialized_ShouldDeadLetterEventAndStoreFailureReason()
     {
         MockServiceScope();
         AddSimpleOutboxEventPublisher();
@@ -422,9 +422,9 @@ public class OutboxEventsProcessorTests
             CancellationToken.None);
 
         Assert.That(result.Status, Is.EqualTo(MessageActionResultStatus.Failed));
-        Assert.That(outboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        Assert.That(outboxEvent.Status, Is.EqualTo(EventStatus.DeadLettered));
         Assert.That(outboxEvent.FailureReason, Does.StartWith(
-            $"EventStorage.Exceptions.EventStoreException: Could not deserialize the outbox event to the {typeof(SimpleOutboxEventCreated).FullName} type."));
+            $"EventStorage.Exceptions.EventDeserializationException: Could not deserialize the outbox event to the {typeof(SimpleOutboxEventCreated).FullName} type."));
         await _outboxRepository.Received(1).UpdateEventAsync(outboxEvent, Arg.Any<CancellationToken>());
     }
 
@@ -459,7 +459,7 @@ public class OutboxEventsProcessorTests
     }
 
     [Test]
-    public async Task ProcessSingleEventAsync_PublisherFails_ShouldMarkEventAsFailedAndLogErrorMessageWithoutException()
+    public async Task ProcessSingleEventAsync_PublisherFailsOnFirstAttempt_ShouldMarkEventAsFailedAndLogWarningMessageWithoutException()
     {
         MockServiceScope();
         AddSimpleOutboxEventPublisher();
@@ -474,7 +474,50 @@ public class OutboxEventsProcessorTests
         Assert.That(outboxEvent.Status, Is.EqualTo(EventStatus.Failed));
         Assert.That(outboxEvent.TryCount, Is.EqualTo(1));
         await _outboxRepository.Received(1).UpdateEventAsync(outboxEvent, Arg.Any<CancellationToken>());
-        AssertErrorIsLoggedWithoutException("Test failure");
+        AssertIsLoggedWithoutException(LogLevel.Warning, "Test failure");
+        _logger.DidNotReceive().Log(LogLevel.Error, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
+            Arg.Any<Func<object, Exception, string>>()!);
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_PublisherFailsAndSwitchesToSlowRetries_ShouldLogErrorMessageWithoutException()
+    {
+        MockServiceScope();
+        AddSimpleOutboxEventPublisher();
+        _serviceProvider.GetService(typeof(SimpleSendEventCreatedHandler))
+            .Returns(_ => throw new InvalidOperationException("Test failure"));
+        var outboxEvent = CreateOutboxMessage("{}", tryCount: 3);
+
+        await _outboxEventsProcessor.ProcessSingleEventAsync(outboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(outboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        Assert.That(outboxEvent.TryCount, Is.EqualTo(4));
+        AssertIsLoggedWithoutException(LogLevel.Error, "Test failure");
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_PublisherThrowsNonRetryableException_ShouldDeadLetterEventAndLogError()
+    {
+        _serviceProvider.GetService(typeof(InboxAndOutboxSettings)).Returns(new InboxAndOutboxSettings
+        {
+            Outbox = new InboxOrOutboxStructure
+            {
+                MaxConcurrency = 1, TryCount = 3,
+                IsNonRetryableException = exception => exception is ArgumentException
+            }
+        });
+        _outboxEventsProcessor = new OutboxEventsProcessor(_serviceProvider);
+        MockServiceScope();
+        AddSimpleOutboxEventPublisher();
+        _serviceProvider.GetService(typeof(SimpleSendEventCreatedHandler))
+            .Returns(_ => throw new ArgumentException("Business rule failure"));
+        var outboxEvent = CreateOutboxMessage("{}");
+
+        await _outboxEventsProcessor.ProcessSingleEventAsync(outboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(outboxEvent.Status, Is.EqualTo(EventStatus.DeadLettered));
+        Assert.That(outboxEvent.TryCount, Is.EqualTo(1));
+        AssertIsLoggedWithoutException(LogLevel.Error, "Business rule failure");
     }
 
     [Test]
@@ -536,20 +579,21 @@ public class OutboxEventsProcessorTests
         });
     }
 
-    private void AssertErrorIsLoggedWithoutException(string errorMessage)
+    private void AssertIsLoggedWithoutException(LogLevel logLevel, string errorMessage)
     {
         _logger.Received(1).Log(
-            LogLevel.Error,
+            logLevel,
             Arg.Any<EventId>(),
             Arg.Is<object>(state => state.ToString()!.Contains(errorMessage)),
             Arg.Is<Exception>(exception => exception == null),
             Arg.Any<Func<object, Exception, string>>()!);
     }
 
-    private static OutboxMessage CreateOutboxMessage(string payload)
+    private static OutboxMessage CreateOutboxMessage(string payload, int tryCount = 0)
     {
         return new OutboxMessage
         {
+            TryCount = tryCount,
             Id = Guid.NewGuid(),
             EventName = nameof(SimpleOutboxEventCreated),
             EventPath = typeof(SimpleOutboxEventCreated).Namespace,

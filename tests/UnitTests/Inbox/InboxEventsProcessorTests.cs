@@ -31,16 +31,12 @@ internal class InboxEventsProcessorTests
         var serviceProvider = Substitute.For<IKeyedServiceProvider>();
         _logger = Substitute.For<ILogger<InboxEventsProcessor>>();
         serviceProvider.GetService(typeof(ILogger<InboxEventsProcessor>)).Returns(_logger);
-        serviceProvider.GetService(typeof(InboxAndOutboxSettings)).Returns(new InboxAndOutboxSettings
-        {
-            Inbox = new InboxOrOutboxStructure()
-                { MaxConcurrency = 1, TryCount = 3, TryAfterMinutesIfTryCountExceeded = 5, TryAfterMinutesIfEventNotFound = 10 }
-        });
         _inboxRepository = Substitute.For<IInboxRepository>();
         serviceProvider.GetService(typeof(IInboxRepository)).Returns(_inboxRepository);
         _serviceProvider = serviceProvider;
 
-        _inboxEventsProcessor = new InboxEventsProcessor(serviceProvider);
+        CreateInboxEventsProcessor(new InboxOrOutboxStructure
+            { MaxConcurrency = 1, TryCount = 3, TryAfterMinutesIfTryCountExceeded = 5, TryAfterMinutesIfEventNotFound = 10 });
     }
 
     #endregion
@@ -265,7 +261,7 @@ internal class InboxEventsProcessorTests
 
         await _inboxEventsProcessor.ExecuteUnprocessedEventsAsync(CancellationToken.None);
 
-        AssertErrorIsLoggedWithException("Test failure");
+        AssertIsLoggedWithException(LogLevel.Error, "Test failure");
     }
 
     [Test]
@@ -354,7 +350,7 @@ internal class InboxEventsProcessorTests
     }
 
     [Test]
-    public async Task ProcessSingleEventAsync_PayloadCannotBeDeserialized_ShouldStoreFailureReason()
+    public async Task ProcessSingleEventAsync_PayloadCannotBeDeserialized_ShouldDeadLetterEventAndStoreFailureReason()
     {
         MockServiceScope();
         _inboxEventsProcessor.AddHandler(typeof(SimpleEntityWasCreated), typeof(SimpleEntityWasCreatedHandler),
@@ -365,10 +361,10 @@ internal class InboxEventsProcessorTests
             CancellationToken.None);
 
         Assert.That(result.Status, Is.EqualTo(MessageActionResultStatus.Failed));
-        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.DeadLettered));
         Assert.That(inboxEvent.TryCount, Is.EqualTo(1));
         Assert.That(inboxEvent.FailureReason, Does.StartWith(
-            $"EventStorage.Exceptions.EventStoreException: Could not deserialize the inbox event to the {typeof(SimpleEntityWasCreated).FullName} type."));
+            $"EventStorage.Exceptions.EventDeserializationException: Could not deserialize the inbox event to the {typeof(SimpleEntityWasCreated).FullName} type."));
         Assert.That(inboxEvent.FailureReason, Does.Contain("System.Text.Json.JsonException"));
         Assert.That(result.FailureReason, Is.EqualTo(inboxEvent.FailureReason));
         await _inboxRepository.Received(1).UpdateEventAsync(inboxEvent, Arg.Any<CancellationToken>());
@@ -431,23 +427,147 @@ internal class InboxEventsProcessorTests
     }
 
     [Test]
-    public async Task ProcessSingleEventAsync_HandlerFails_ShouldMarkEventAsFailedAndLogErrorWithException()
+    public async Task ProcessSingleEventAsync_HandlerFailsBeforeSwitchingToSlowRetries_ShouldMarkEventAsFailedAndLogWarningWithException()
     {
         MockServiceScope();
-        _inboxEventsProcessor.AddHandler(typeof(SimpleEntityWasCreated), typeof(SimpleEntityWasCreatedHandler),
-            EventProviderType.Unknown);
-        _serviceProvider.GetService(typeof(SimpleEntityWasCreatedHandler))
-            .Returns(_ => throw new InvalidOperationException("Test failure"));
-        var inboxEvent = CreateInboxMessage("{}");
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new InvalidOperationException("Test failure"));
+        var inboxEvent = CreateInboxMessage("{}", tryCount: 2);
 
         var result = await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null,
             CancellationToken.None);
 
         Assert.That(result.Status, Is.EqualTo(MessageActionResultStatus.Failed));
         Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Failed));
-        Assert.That(inboxEvent.TryCount, Is.EqualTo(1));
+        Assert.That(inboxEvent.TryCount, Is.EqualTo(3));
         await _inboxRepository.Received(1).UpdateEventAsync(inboxEvent, Arg.Any<CancellationToken>());
-        AssertErrorIsLoggedWithException("Test failure");
+        AssertIsLoggedWithException(LogLevel.Warning, "Test failure");
+        AssertErrorIsNotLogged();
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_HandlerFailsAndSwitchesToSlowRetries_ShouldMarkEventAsFailedAndLogErrorWithException()
+    {
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new InvalidOperationException("Test failure"));
+        var inboxEvent = CreateInboxMessage("{}", tryCount: 3);
+
+        await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        Assert.That(inboxEvent.TryCount, Is.EqualTo(4));
+        Assert.That(inboxEvent.TryAfterAt, Is.EqualTo(DateTime.Now.AddMinutes(5)).Within(TimeSpan.FromSeconds(5)));
+        AssertIsLoggedWithException(LogLevel.Error, "Test failure");
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_HandlerFailsAfterFastRetries_ShouldMarkEventAsFailedAndLogWarning()
+    {
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new InvalidOperationException("Test failure"));
+        var inboxEvent = CreateInboxMessage("{}", tryCount: 5);
+
+        await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        Assert.That(inboxEvent.TryCount, Is.EqualTo(6));
+        AssertIsLoggedWithException(LogLevel.Warning, "Test failure");
+        AssertErrorIsNotLogged();
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_HandlerThrowsNonRetryableException_ShouldDeadLetterEventAndLogErrorOnce()
+    {
+        CreateInboxEventsProcessor(new InboxOrOutboxStructure
+        {
+            MaxConcurrency = 1, TryCount = 3,
+            IsNonRetryableException = exception => exception is ArgumentException
+        });
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new ArgumentException("Business rule failure"));
+        var inboxEvent = CreateInboxMessage("{}");
+
+        var result = await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null,
+            CancellationToken.None);
+
+        Assert.That(result.Status, Is.EqualTo(MessageActionResultStatus.Failed));
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.DeadLettered));
+        Assert.That(inboxEvent.TryCount, Is.EqualTo(1));
+        Assert.That(inboxEvent.FailureReason, Does.StartWith("System.ArgumentException: Business rule failure"));
+        await _inboxRepository.Received(1).UpdateEventAsync(inboxEvent, Arg.Any<CancellationToken>());
+        AssertIsLoggedWithException(LogLevel.Error, "Business rule failure");
+        _logger.DidNotReceive().Log(LogLevel.Warning, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
+            Arg.Any<Func<object, Exception, string>>()!);
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_HandlerThrowsRetryableException_ShouldNotDeadLetterEvent()
+    {
+        CreateInboxEventsProcessor(new InboxOrOutboxStructure
+        {
+            MaxConcurrency = 1, TryCount = 3,
+            IsNonRetryableException = exception => exception is ArgumentException
+        });
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new TimeoutException("Temporary failure"));
+        var inboxEvent = CreateInboxMessage("{}");
+
+        await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        AssertIsLoggedWithException(LogLevel.Warning, "Temporary failure");
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_HandlerFailsAndMaxTryCountIsReached_ShouldDeadLetterEventAndLogError()
+    {
+        CreateInboxEventsProcessor(new InboxOrOutboxStructure { MaxConcurrency = 1, TryCount = 3, MaxTryCount = 10 });
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new InvalidOperationException("Test failure"));
+        var inboxEvent = CreateInboxMessage("{}", tryCount: 9);
+
+        await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.DeadLettered));
+        Assert.That(inboxEvent.TryCount, Is.EqualTo(10));
+        AssertIsLoggedWithException(LogLevel.Error, "Test failure");
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_HandlerFailsBeforeMaxTryCount_ShouldMarkEventAsFailed()
+    {
+        CreateInboxEventsProcessor(new InboxOrOutboxStructure { MaxConcurrency = 1, TryCount = 3, MaxTryCount = 10 });
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        MockHandlerFails(new InvalidOperationException("Test failure"));
+        var inboxEvent = CreateInboxMessage("{}", tryCount: 8);
+
+        await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest: null, CancellationToken.None);
+
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Failed));
+        Assert.That(inboxEvent.TryCount, Is.EqualTo(9));
+    }
+
+    [Test]
+    public async Task ProcessSingleEventAsync_DeadLetteredEventIsExecutedManually_ShouldMarkEventAsProcessed()
+    {
+        MockServiceScope();
+        AddSimpleEntityWasCreatedHandler();
+        var inboxEvent = CreateInboxMessage("{}");
+        inboxEvent.DeadLettered("Previous failure");
+        var manualRequest = new EventActionRequest { PerformedBy = "operator" };
+
+        var result = await _inboxEventsProcessor.ProcessSingleEventAsync(inboxEvent, manualRequest,
+            CancellationToken.None);
+
+        Assert.That(result.IsSuccess, Is.True);
+        Assert.That(inboxEvent.Status, Is.EqualTo(EventStatus.Processed));
+        Assert.That(inboxEvent.UpdatedBy, Is.EqualTo("operator"));
     }
 
     [Test]
@@ -499,20 +619,45 @@ internal class InboxEventsProcessorTests
         });
     }
 
-    private void AssertErrorIsLoggedWithException(string errorMessage)
+    private void CreateInboxEventsProcessor(InboxOrOutboxStructure inboxSettings)
+    {
+        _serviceProvider.GetService(typeof(InboxAndOutboxSettings))
+            .Returns(new InboxAndOutboxSettings { Inbox = inboxSettings });
+        _inboxEventsProcessor = new InboxEventsProcessor(_serviceProvider);
+    }
+
+    private void AddSimpleEntityWasCreatedHandler()
+    {
+        _inboxEventsProcessor.AddHandler(typeof(SimpleEntityWasCreated), typeof(SimpleEntityWasCreatedHandler),
+            EventProviderType.Unknown);
+    }
+
+    private void MockHandlerFails(Exception exception)
+    {
+        _serviceProvider.GetService(typeof(SimpleEntityWasCreatedHandler)).Returns(_ => throw exception);
+    }
+
+    private void AssertIsLoggedWithException(LogLevel logLevel, string errorMessage)
     {
         _logger.Received(1).Log(
-            LogLevel.Error,
+            logLevel,
             Arg.Any<EventId>(),
             Arg.Any<object>(),
             Arg.Is<Exception>(exception => exception != null && exception.Message == errorMessage),
             Arg.Any<Func<object, Exception, string>>()!);
     }
 
-    private static InboxMessage CreateInboxMessage(string payload)
+    private void AssertErrorIsNotLogged()
+    {
+        _logger.DidNotReceive().Log(LogLevel.Error, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
+            Arg.Any<Func<object, Exception, string>>()!);
+    }
+
+    private static InboxMessage CreateInboxMessage(string payload, int tryCount = 0)
     {
         return new InboxMessage
         {
+            TryCount = tryCount,
             Id = Guid.NewGuid(),
             EventName = nameof(SimpleEntityWasCreated),
             EventPath = typeof(SimpleEntityWasCreated).Namespace,
