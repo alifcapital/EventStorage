@@ -83,6 +83,24 @@ internal class BaseMessageBoxTests : BaseTestEntity
     }
 
     [Test]
+    public void DeadLettered_ShouldSetDeadLetteredStatusFailureReasonAndIncreaseTryCount()
+    {
+        var message = new InboxMessage();
+        var tryAfterAt = message.TryAfterAt;
+
+        message.DeadLettered("Test failure", "operator", "Manual execution");
+
+        Assert.That(message.Status, Is.EqualTo(EventStatus.DeadLettered));
+        Assert.That(message.StatusName, Is.EqualTo(nameof(EventStatus.DeadLettered)));
+        Assert.That(message.FailureReason, Is.EqualTo("Test failure"));
+        Assert.That(message.TryCount, Is.EqualTo(1));
+        Assert.That(message.TryAfterAt, Is.EqualTo(tryAfterAt));
+        Assert.That(message.UpdatedBy, Is.EqualTo("operator"));
+        Assert.That(message.StatusComment, Is.EqualTo("Manual execution"));
+        Assert.That(message.UpdatedAt, Is.EqualTo(DateTime.Now).Within(TimeSpan.FromSeconds(1)));
+    }
+
+    [Test]
     public void Rejected_ShouldSetRejectedStatusAndUpdatedAt()
     {
         var message = new InboxMessage();

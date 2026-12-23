@@ -48,7 +48,9 @@ internal static class ExceptionExtensions
     /// <summary>
     /// Skips the wrapper exceptions which do not give any information about the failure.
     /// </summary>
-    private static Exception UnwrapException(Exception exception)
+    /// <param name="exception">The exception thrown while processing the event.</param>
+    /// <returns>The first exception which is not a reflection/task wrapper.</returns>
+    internal static Exception UnwrapException(this Exception exception)
     {
         while (true)
         {

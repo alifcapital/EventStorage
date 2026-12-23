@@ -6,26 +6,27 @@
 internal static class EventStatusTransitions
 {
     /// <summary>
-    /// Pending/Failed events can be executed. Processed events can be executed only when it is forced.
+    /// Pending/Failed/DeadLettered events can be executed. Processed events can be executed only when it is forced.
     /// </summary>
     internal static bool CanBeExecuted(EventStatus status, bool force) =>
-        status is EventStatus.Pending or EventStatus.Failed || (force && status == EventStatus.Processed);
+        status is EventStatus.Pending or EventStatus.Failed or EventStatus.DeadLettered ||
+        (force && status == EventStatus.Processed);
 
     /// <summary>
-    /// Pending/Failed events can be rejected.
+    /// Pending/Failed/DeadLettered events can be rejected.
     /// </summary>
     internal static bool CanBeRejected(EventStatus status) =>
-        status is EventStatus.Pending or EventStatus.Failed;
+        status is EventStatus.Pending or EventStatus.Failed or EventStatus.DeadLettered;
 
     /// <summary>
-    /// Pending/Failed/Rejected events can be rescheduled to be pending again.
+    /// Pending/Failed/Rejected/DeadLettered events can be rescheduled to be pending again.
     /// </summary>
     internal static bool CanBeRescheduled(EventStatus status) =>
-        status is EventStatus.Pending or EventStatus.Failed or EventStatus.Rejected;
+        status is EventStatus.Pending or EventStatus.Failed or EventStatus.Rejected or EventStatus.DeadLettered;
 
     /// <summary>
-    /// Pending/Failed/Rejected events can be marked as processed manually.
+    /// Pending/Failed/Rejected/DeadLettered events can be marked as processed manually.
     /// </summary>
     internal static bool CanBeMarkedAsProcessed(EventStatus status) =>
-        status is EventStatus.Pending or EventStatus.Failed or EventStatus.Rejected;
+        status is EventStatus.Pending or EventStatus.Failed or EventStatus.Rejected or EventStatus.DeadLettered;
 }

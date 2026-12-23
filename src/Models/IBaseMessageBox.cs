@@ -100,6 +100,14 @@ internal interface  IBaseMessageBox
         string performedBy = null, string comment = null);
 
     /// <summary>
+    /// For marking the event as failed for good, so it will not be retried automatically. It increases the TryCount.
+    /// </summary>
+    /// <param name="failureReason">The reason of the failure.</param>
+    /// <param name="performedBy">The username of who executed the event manually. Null when the processor executed it.</param>
+    /// <param name="comment">The comment of the manual execution.</param>
+    void DeadLettered(string failureReason, string performedBy = null, string comment = null);
+
+    /// <summary>
     /// For marking the event as failed because no processor (handler/publisher) is configured for it. It increases the TryCount and the TryAfterAt.
     /// </summary>
     /// <param name="tryAfterMinutes">The minutes to increase the TryAfterAt.</param>

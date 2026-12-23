@@ -178,8 +178,7 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
         var comment = manualRequest?.Comment;
         try
         {
-            var isSuccessfullyExecuted = await ExecuteEventPublisher(message, scope.ServiceProvider, parentActivity,
-                cancellationToken);
+            var isSuccessfullyExecuted = await ExecuteEventPublisher(message, scope.ServiceProvider, parentActivity);
             if (isSuccessfullyExecuted)
                 message.Processed(performedBy, comment);
             else
@@ -188,13 +187,12 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
             // The application is stopping, so the error is caused by the shutdown (e.g. disposed services).
-            // The event is not marked as failed, and the caller unlocks it to be processed again.
+            // It is not logged, the event is not marked as failed, and the caller unlocks it to be processed again.
             throw new OperationCanceledException(cancellationToken);
         }
         catch (Exception e)
         {
-            message.Failed(_settings.TryCount, _settings.TryAfterSeconds, _settings.TryAfterMinutesIfTryCountExceeded,
-                e.ToFailureReason(_settings), performedBy, comment);
+            MarkEventAsFailed(message, e, performedBy, comment);
         }
 
         await repository.UpdateEventAsync(message, cancellationToken);
@@ -202,6 +200,44 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
         return message.Status == EventStatus.Processed
             ? EventActionResult.Success()
             : EventActionResult.Failed(message.FailureReason);
+    }
+
+    /// <summary>
+    /// Marks the event as failed and logs the failure. A not retryable failure, or the one which reaches the maximum try
+    /// count, marks the event as dead-lettered and is logged as an error. A retryable failure is logged as an error
+    /// only when the event switches to slow retries, otherwise as a warning, so a failing event does not flood the error logs.
+    /// Only the message of the exception is logged, as before.
+    /// </summary>
+    /// <param name="message">The failed outbox event.</param>
+    /// <param name="exception">The exception thrown while executing the publishers of the event.</param>
+    /// <param name="performedBy">The username of who executed the event manually. Null when the processor executed it.</param>
+    /// <param name="comment">The comment of the manual execution.</param>
+    private void MarkEventAsFailed(OutboxMessage message, Exception exception, string performedBy, string comment)
+    {
+        var rootException = exception.UnwrapException();
+        var failureReason = exception.ToFailureReason(_settings);
+        var tryCount = message.TryCount + 1;
+
+        if (!_settings.CanBeRetried(rootException, tryCount))
+        {
+            message.DeadLettered(failureReason, performedBy, comment);
+            _logger.LogError(
+                "Error while publishing the {EventName} outbox event with ID: {EventId}. The event is dead-lettered after {TryCount} attempt(s) and will not be retried. Error: {ErrorMessage}",
+                message.EventName, message.Id, message.TryCount, rootException.Message);
+            return;
+        }
+
+        message.Failed(_settings.TryCount, _settings.TryAfterSeconds, _settings.TryAfterMinutesIfTryCountExceeded,
+            failureReason, performedBy, comment);
+        if (_settings.IsSwitchingToSlowRetries(tryCount))
+            _logger.LogError(
+                "Error while publishing the {EventName} outbox event with ID: {EventId}. It failed {TryCount} time(s) and will be retried every {TryAfterMinutes} minute(s). Error: {ErrorMessage}",
+                message.EventName, message.Id, message.TryCount, _settings.TryAfterMinutesIfTryCountExceeded,
+                rootException.Message);
+        else
+            _logger.LogWarning(
+                "Error while publishing the {EventName} outbox event with ID: {EventId}. It failed {TryCount} time(s) and will be retried at {TryAfterAt}. Error: {ErrorMessage}",
+                message.EventName, message.Id, message.TryCount, message.TryAfterAt, rootException.Message);
     }
 
     /// <summary>
@@ -231,46 +267,38 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
     /// <summary>
     /// Executes all publishers of the outbox event.
     /// </summary>
-    /// <param name="cancellationToken">The token to skip logging the errors caused by stopping the application.</param>
     /// <returns>Returns true if the publishers are executed, or false if there is no publisher for the event.</returns>
+    /// <remarks>The errors of the publishers are logged by the caller, since the log level depends on the try count.</remarks>
     private async Task<bool> ExecuteEventPublisher(IOutboxMessage outboxMessage, IServiceProvider serviceProvider,
-        Activity parentActivity, CancellationToken cancellationToken)
+        Activity parentActivity)
     {
-        try
+        var publisherKey = GetPublisherKey(outboxMessage.EventName, outboxMessage.EventPath);
+        var eventPublishersToExecute = _allPublishers.TryGetValue(publisherKey, out var publishers)
+            ? publishers.Values.Where(x => outboxMessage.Provider.Contains(x.ProviderType)).ToArray()
+            : [];
+        if (eventPublishersToExecute.Length == 0)
         {
-            var publisherKey = GetPublisherKey(outboxMessage.EventName, outboxMessage.EventPath);
-            var eventPublishersToExecute = _allPublishers.TryGetValue(publisherKey, out var publishers)
-                ? publishers.Values.Where(x => outboxMessage.Provider.Contains(x.ProviderType)).ToArray()
-                : [];
-            if (eventPublishersToExecute.Length == 0)
-            {
-                _logger.LogError(
-                    "The {EventType} outbox event with ID {EventId} requested to publish with {ProviderType} provider(s), but no publisher configured for this event.",
-                    outboxMessage.EventName, outboxMessage.Id, outboxMessage.Provider);
-                return false;
-            }
-
-            _logger.LogDebug("{StorageType}: Executing publishers of the event '{EventName}' (ID: {MessageId})",
-                EventStorageInvestigationTagNames.OutboxEventTag, outboxMessage.EventName, outboxMessage.Id);
-            using var activity = CreateActivityForExecutingPublishersIfEnabled(outboxMessage, parentActivity);
-
-            var eventToPublish = LoadOutboxEvent(outboxMessage, publishers!.First().Value);
-            foreach (var publisherInformation in eventPublishersToExecute)
-            {
-                var eventHandlerSubscriber =
-                    serviceProvider.GetRequiredService(publisherInformation.EventPublisherType);
-
-                await ((Task)publisherInformation.PublishMethod.Invoke(eventHandlerSubscriber, [eventToPublish]))!;
-            }
-
-            return true;
+            _logger.LogError(
+                "The {EventType} outbox event with ID {EventId} requested to publish with {ProviderType} provider(s), but no publisher configured for this event.",
+                outboxMessage.EventName, outboxMessage.Id, outboxMessage.Provider);
+            return false;
         }
-        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+
+        _logger.LogDebug("{StorageType}: Executing publishers of the event '{EventName}' (ID: {MessageId})",
+            EventStorageInvestigationTagNames.OutboxEventTag, outboxMessage.EventName, outboxMessage.Id);
+        using var activity = CreateActivityForExecutingPublishersIfEnabled(outboxMessage, parentActivity);
+
+        var eventToPublish = LoadOutboxEvent(outboxMessage, publishers!.First().Value);
+        foreach (var publisherInformation in eventPublishersToExecute)
         {
-            _logger.LogError("Error while publishing event with ID: {EventId}. Error: {ErrorMessage}",
-                outboxMessage.Id, e.Message);
-            throw;
+            var eventHandlerSubscriber =
+                serviceProvider.GetRequiredService(publisherInformation.EventPublisherType);
+
+            // Calls the main publisher of the event.
+            await ((Task)publisherInformation.PublishMethod.Invoke(eventHandlerSubscriber, [eventToPublish]))!;
         }
+
+        return true;
     }
 
     /// <summary>
@@ -300,7 +328,7 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
         }
         catch (Exception e) when (e is JsonException or NotSupportedException)
         {
-            throw new EventStoreException(e,
+            throw new EventDeserializationException(e,
                 $"Could not deserialize the outbox event to the {eventPublisherInformation.EventType.FullName} type.");
         }
     }

@@ -91,7 +91,9 @@ Provides the **Transactional Outbox and Inbox pattern** implementation. Ensures 
 - Runs a polling loop with configurable `SecondsToDelayProcessEvents` delay
 - **Processing status** prevents duplicate processing across replicas: events are fetched with `FOR UPDATE SKIP LOCKED` and, in the same statement, marked `Processing` with `try_after_at` = fetch time + `SecondsToWaitForFetchedEventsToBeProcessed` (the claim returns their original status/`try_after_at`). Abandoned `Processing` events are fetched again once `try_after_at` passes (returned as `Failed`). Management actions claim a single event the same way (`AlreadyProcessing` if it is `Processing`).
 - `SemaphoreSlim` enforces `MaxConcurrency` within a single instance
-- Failed events are retried with back-off: each failure moves `try_after_at` by `TryAfterSeconds` until `TryCount` is exceeded, then by `TryAfterMinutesIfTryCountExceeded`
+- Failed events are retried with back-off: each failure moves `try_after_at` by `TryAfterSeconds` until `TryCount` is exceeded, then by `TryAfterMinutesIfTryCountExceeded`, until `MaxTryCount` (0 = no limit)
+- Not retryable failures (`IsNonRetryableException` predicate set in code, and always `EventDeserializationException`) and events reaching `MaxTryCount` get the terminal `DeadLettered` status (not fetched, still manually executable)
+- A failure is logged as Error only once (when the event switches to slow retries, or when it is dead-lettered); every other failure is a Warning
 
 ### Supported Event Providers
 
@@ -146,6 +148,7 @@ builder.Services.AddEventStore(
     "TryCount": 10,
     "TryAfterSeconds": 5,
     "TryAfterMinutesIfTryCountExceeded": 5,
+    "MaxTryCount": 0,
     "TryAfterMinutesIfEventNotFound": 60,
     "SecondsToDelayProcessEvents": 1,
     "SecondsToWaitForFetchedEventsToBeProcessed": 600,
@@ -162,7 +165,7 @@ builder.Services.AddEventStore(
 - Inbox and Outbox **cannot share the same `TableName`**
 - `DaysToCleanUpEvents` must be ≥ 1 to activate cleanup (only `Processed` events are deleted)
 
-**Table schema:** each event row has a string `status` (`Pending` · `Failed` · `Processed` · `Rejected` · `Processing`) plus `failure_reason`, `updated_at` (processed time for processed events), `updated_by` (user name) and `status_comment`. `Pending`/`Failed` rows and abandoned `Processing` rows (`try_after_at` passed) are fetched for processing. Tables on the old schema (with `processed_at`, no `status`) are migrated on startup in one transaction under `LOCK TABLE ... ACCESS EXCLUSIVE` (bounded by `SecondsToWaitForMigrationLock`); `processed_at` is dropped afterwards.
+**Table schema:** each event row has a string `status` (`Pending` · `Failed` · `Processed` · `Rejected` · `Processing` · `DeadLettered`) plus `failure_reason`, `updated_at` (processed time for processed events), `updated_by` (user name) and `status_comment`. `Pending`/`Failed` rows and abandoned `Processing` rows (`try_after_at` passed) are fetched for processing. Tables on the old schema (with `processed_at`, no `status`) are migrated on startup in one transaction under `LOCK TABLE ... ACCESS EXCLUSIVE` (bounded by `SecondsToWaitForMigrationLock`); `processed_at` is dropped afterwards.
 
 **Schema changes rule:** all table creation, index and schema migration SQL lives in `src/Extensions/BaseEventRepositorySchemaExtensions.cs` (called from `BaseEventRepository.CreateTableIfNotExists()`). Add any future schema change there as a new `#region` — do **not** change `BaseEventRepository` for schema changes.
 

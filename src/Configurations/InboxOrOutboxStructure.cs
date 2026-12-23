@@ -1,3 +1,5 @@
+using EventStorage.Exceptions;
+
 namespace EventStorage.Configurations;
 
 public record InboxOrOutboxStructure
@@ -36,6 +38,21 @@ public record InboxOrOutboxStructure
     /// For increasing the TryAfterAt to amount of minutes if the event fails and the TryCount is higher than the max try count. Default value is "5".
     /// </summary>
     public int TryAfterMinutesIfTryCountExceeded { get; init; } = 5;
+
+    /// <summary>
+    /// The maximum number of attempts to process a failed event. When it is reached, the event gets the
+    /// <see cref="Models.EventStatus.DeadLettered"/> status and is not retried automatically anymore.
+    /// Default value is "0", which means no limit: the event is retried every TryAfterMinutesIfTryCountExceeded minutes forever.
+    /// </summary>
+    public int MaxTryCount { get; init; }
+
+    /// <summary>
+    /// Decides whether an exception thrown while processing an event is not retryable, for example a business rule
+    /// violation which will fail on every retry. Such an event gets the <see cref="Models.EventStatus.DeadLettered"/>
+    /// status right away. The exception is passed without the reflection/task wrappers. Deserialization errors of the
+    /// event's payload are always not retryable. It can be set only from code, in the options of AddEventStore.
+    /// </summary>
+    public Func<Exception, bool> IsNonRetryableException { get; set; }
 
     /// <summary>
     /// For increasing the TryAfterAt to amount of minutes if the event not found to publish or receive. Default value is "60".
@@ -93,6 +110,33 @@ public record InboxOrOutboxStructure
         var processingTimeoutAt = DateTime.Now.AddSeconds(SecondsToWaitForFetchedEventsToBeProcessed);
         return processingTimeoutAt.AddTicks(-(processingTimeoutAt.Ticks % TimeSpan.TicksPerSecond));
     }
+
+    /// <summary>
+    /// Checks whether the event which failed with the exception may be retried: the exception is not a deserialization
+    /// error, it is not marked as not retryable by <see cref="IsNonRetryableException"/>, and the event has not reached
+    /// <see cref="MaxTryCount"/> yet.
+    /// </summary>
+    /// <param name="exception">The exception without the reflection/task wrappers.</param>
+    /// <param name="tryCount">The try count of the event including the failed attempt.</param>
+    internal bool CanBeRetried(Exception exception, int tryCount)
+    {
+        if (exception is EventDeserializationException)
+            return false;
+
+        if (MaxTryCount > 0 && tryCount >= MaxTryCount)
+            return false;
+
+        return IsNonRetryableException?.Invoke(exception) != true;
+    }
+
+    /// <summary>
+    /// Checks whether the failed attempt is the first one after which the event is retried every
+    /// TryAfterMinutesIfTryCountExceeded minutes instead of every TryAfterSeconds seconds. Only this failure of a
+    /// retryable event is logged as an error, so a failing event is reported once instead of on every retry.
+    /// The other attempts are logged as warnings.
+    /// </summary>
+    /// <param name="tryCount">The try count of the event including the failed attempt.</param>
+    internal bool IsSwitchingToSlowRetries(int tryCount) => tryCount == TryCount + 1;
 
     #endregion
 }
