@@ -136,7 +136,7 @@ public record InboxOrOutboxStructure
     /// The other attempts are logged as warnings.
     /// </summary>
     /// <param name="tryCount">The try count of the event including the failed attempt.</param>
-    internal bool SwitchesToSlowRetries(int tryCount) => tryCount == TryCount + 1;
+    internal bool IsSwitchingToSlowRetries(int tryCount) => tryCount == TryCount + 1;
 
     #endregion
 }

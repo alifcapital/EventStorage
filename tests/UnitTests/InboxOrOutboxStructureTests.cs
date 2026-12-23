@@ -118,7 +118,7 @@ internal class InboxOrOutboxStructureTests
     {
         var settings = new InboxOrOutboxStructure { TryCount = 5 };
 
-        var switchesToSlowRetries = settings.SwitchesToSlowRetries(tryCount);
+        var switchesToSlowRetries = settings.IsSwitchingToSlowRetries(tryCount);
 
         Assert.That(switchesToSlowRetries, Is.EqualTo(expected));
     }
