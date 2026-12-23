@@ -190,7 +190,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
             // The application is stopping, so the error is caused by the shutdown (e.g. disposed services).
-            // The event is not marked as failed, and the caller unlocks it to be processed again.
+            // It is not logged, the event is not marked as failed, and the caller unlocks it to be processed again.
             throw new OperationCanceledException(cancellationToken);
         }
         catch (Exception e)
@@ -231,7 +231,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
 
         message.Failed(_settings.TryCount, _settings.TryAfterSeconds, _settings.TryAfterMinutesIfTryCountExceeded,
             failureReason, performedBy, comment);
-        if (_settings.SwitchesToSlowRetries(tryCount))
+        if (_settings.IsSwitchingToSlowRetries(tryCount))
             _logger.LogError(rootException,
                 "Error while executing handler of the {EventName} inbox event with ID: {EventId}. It failed {TryCount} time(s) and will be retried every {TryAfterMinutes} minute(s).",
                 message.EventName, message.Id, message.TryCount, _settings.TryAfterMinutesIfTryCountExceeded);
@@ -302,6 +302,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
             }
 
             var eventReceiver = serviceProvider.GetRequiredService(inboxEventInformation.EventHandlerType);
+            // Calls the main handler of the event.
             await ((Task)inboxEventInformation.HandleMethod.Invoke(eventReceiver,
                 [inboxEvent]))!;
         }

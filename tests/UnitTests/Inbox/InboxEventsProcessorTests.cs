@@ -571,7 +571,7 @@ internal class InboxEventsProcessorTests
     }
 
     [Test]
-    public async Task ProcessSingleEventAsync_HandlerFailsWhileStopping_ShouldThrowWithoutMarkingEventAsFailed()
+    public async Task ProcessSingleEventAsync_HandlerFailsWhileStopping_ShouldThrowWithoutLoggingOrMarkingEventAsFailed()
     {
         MockServiceScope();
         _inboxEventsProcessor.AddHandler(typeof(SimpleEntityWasCreated), typeof(SimpleEntityWasCreatedHandler),
@@ -588,7 +588,7 @@ internal class InboxEventsProcessorTests
         Assert.That(inboxEvent.TryCount, Is.Zero);
         Assert.That(inboxEvent.FailureReason, Is.Null);
         await _inboxRepository.DidNotReceive().UpdateEventAsync(Arg.Any<InboxMessage>(), Arg.Any<CancellationToken>());
-        _logger.DidNotReceive().Log(LogLevel.Error, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
+        _logger.DidNotReceive().Log(Arg.Is<LogLevel>(level => level >= LogLevel.Warning), Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
             Arg.Any<Func<object, Exception, string>>()!);
     }
 

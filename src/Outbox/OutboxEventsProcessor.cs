@@ -187,7 +187,7 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
             // The application is stopping, so the error is caused by the shutdown (e.g. disposed services).
-            // The event is not marked as failed, and the caller unlocks it to be processed again.
+            // It is not logged, the event is not marked as failed, and the caller unlocks it to be processed again.
             throw new OperationCanceledException(cancellationToken);
         }
         catch (Exception e)
@@ -229,7 +229,7 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
 
         message.Failed(_settings.TryCount, _settings.TryAfterSeconds, _settings.TryAfterMinutesIfTryCountExceeded,
             failureReason, performedBy, comment);
-        if (_settings.SwitchesToSlowRetries(tryCount))
+        if (_settings.IsSwitchingToSlowRetries(tryCount))
             _logger.LogError(
                 "Error while publishing the {EventName} outbox event with ID: {EventId}. It failed {TryCount} time(s) and will be retried every {TryAfterMinutes} minute(s). Error: {ErrorMessage}",
                 message.EventName, message.Id, message.TryCount, _settings.TryAfterMinutesIfTryCountExceeded,
@@ -294,6 +294,7 @@ internal class OutboxEventsProcessor : IOutboxEventsProcessor
             var eventHandlerSubscriber =
                 serviceProvider.GetRequiredService(publisherInformation.EventPublisherType);
 
+            // Calls the main publisher of the event.
             await ((Task)publisherInformation.PublishMethod.Invoke(eventHandlerSubscriber, [eventToPublish]))!;
         }
 

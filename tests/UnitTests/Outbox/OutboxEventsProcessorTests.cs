@@ -521,7 +521,7 @@ public class OutboxEventsProcessorTests
     }
 
     [Test]
-    public async Task ProcessSingleEventAsync_PublisherFailsWhileStopping_ShouldThrowWithoutMarkingEventAsFailed()
+    public async Task ProcessSingleEventAsync_PublisherFailsWhileStopping_ShouldThrowWithoutLoggingOrMarkingEventAsFailed()
     {
         MockServiceScope();
         AddSimpleOutboxEventPublisher();
@@ -537,7 +537,7 @@ public class OutboxEventsProcessorTests
         Assert.That(outboxEvent.TryCount, Is.Zero);
         Assert.That(outboxEvent.FailureReason, Is.Null);
         await _outboxRepository.DidNotReceive().UpdateEventAsync(Arg.Any<OutboxMessage>(), Arg.Any<CancellationToken>());
-        _logger.DidNotReceive().Log(LogLevel.Error, Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
+        _logger.DidNotReceive().Log(Arg.Is<LogLevel>(level => level >= LogLevel.Warning), Arg.Any<EventId>(), Arg.Any<object>(), Arg.Any<Exception>(),
             Arg.Any<Func<object, Exception, string>>()!);
     }
 
