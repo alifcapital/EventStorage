@@ -18,9 +18,9 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="AlifCapital.InMemoryMessaging" Version="11.0.1" />
+        <PackageReference Include="AlifCapital.InMemoryMessaging" Version="11.0.3" />
         <PackageReference Include="Dapper" Version="2.1.100" />
-        <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.0" />
+        <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
         <PackageReference Include="Npgsql" Version="11.0.0" />
     </ItemGroup>
 

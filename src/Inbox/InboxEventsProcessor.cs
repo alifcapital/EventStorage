@@ -37,7 +37,7 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
 
     private readonly Dictionary<string, List<EventHandlerInformation>> _receivers;
 
-    private const string HandleMethodName = nameof(IEventHandler<IInboxEvent>.HandleAsync);
+    private const string HandleMethodName = nameof(IEventHandler<>.HandleAsync);
 
     private static readonly Type HasHeadersType = typeof(IHasHeaders);
     private static readonly Type HasAdditionalDataType = typeof(IHasAdditionalData);
@@ -382,11 +382,11 @@ internal class InboxEventsProcessor : IInboxEventsProcessor
                 JsonSerializer.Deserialize(message.Payload, eventHandlerInformation.EventType, jsonSerializerSetting) as
                     IInboxEvent;
             if (eventHandlerInformation.HasHeaders && message.Headers is not null)
-                ((IHasHeaders)inboxEvent).Headers =
+                ((IHasHeaders)inboxEvent)!.Headers =
                     JsonSerializer.Deserialize<Dictionary<string, string>>(message.Headers);
 
             if (eventHandlerInformation.HasAdditionalData && message.AdditionalData is not null)
-                ((IHasAdditionalData)inboxEvent).AdditionalData =
+                ((IHasAdditionalData)inboxEvent)!.AdditionalData =
                     JsonSerializer.Deserialize<Dictionary<string, string>>(message!.AdditionalData);
             return inboxEvent;
         }

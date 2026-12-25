@@ -30,10 +30,10 @@ internal static class EventStorageTraceInstrumentation
     /// <param name="kind">Type of new activity. The default is <see cref="ActivityKind.Internal"/></param>
     /// <param name="traceParentId">The id of activity (parent trace and span) to assign. Example: "{version}-{trace-id}-{parent-span-id}-{trace-flags}"</param>
     /// <param name="spanType">The type of span. The default is "EventStorage"</param>
-    /// <returns>Newly created an open telemetry activity</returns>
+    /// <returns>Newly created an OpenTelemetry activity</returns>
     internal static Activity StartActivity(string name, ActivityKind kind = ActivityKind.Internal, string traceParentId = null, string spanType = InstrumentationName)
     {
-        ActivityContext.TryParse(traceParentId, null, out ActivityContext parentContext);
+        ActivityContext.TryParse(traceParentId, null, out var parentContext);
         var activity = ActivitySource.StartActivity(name, kind, parentContext);
         if (activity == null) return null;
         
