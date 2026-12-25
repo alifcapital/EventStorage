@@ -1,4 +1,5 @@
 ﻿using EventStorage.Constants;
+using InMemoryMessaging.Instrumentation.Trace;
 
 namespace EventStorage.Instrumentation;
 
@@ -11,30 +12,30 @@ public class EventStorageInvestigationTagNames
     /// <summary>
     /// The tag to add the messaging system name to a trace for being able to filter the spans from the tracing system.
     /// </summary>
-    public const string TraceMessagingTagName = "messaging.system";
+    public const string TraceMessagingTagName = InMemoryMessagingTraceInstrumentation.TraceMessagingTagName;
     
     /// <summary>
-    /// The tag to add the payload of event to a trace
+    /// The tag to add the payload of event to a trace.
     /// </summary>
     internal const string InboxEventTag = FunctionalityNames.Inbox;
     
     /// <summary>
-    /// The tag to add the headers of event to a trace
+    /// The tag to add the headers of event to a trace.
     /// </summary>
     internal const string OutboxEventTag = FunctionalityNames.Outbox;
     
     /// <summary>
-    /// The tag to add the event id to a trace
+    /// The tag to add the event id to a trace.
     /// </summary>
-    public const string EventIdTag = "event.id";
+    public const string EventIdTag = InMemoryMessagingTraceInstrumentation.EventIdTag;
     
     /// <summary>
-    /// The tag to add the event type to a trace
+    /// The tag to add the event type to a trace.
     /// </summary>
-    public const string EventTypeTag = "event.type";
+    public const string EventTypeTag = InMemoryMessagingTraceInstrumentation.EventTypeTag;
     
     /// <summary>
-    /// The tag to add the provider name of the event to a trace
+    /// The tag to add the provider name of the event to a trace.
     /// </summary>
     public const string EventProviderTag = "event.provider";
     
